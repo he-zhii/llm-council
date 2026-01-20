@@ -4,12 +4,14 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 import uuid
 import json
 import asyncio
+import httpx
 
 from . import storage
+from . import config
 from .council import run_full_council, generate_conversation_title, stage1_collect_responses, stage2_collect_rankings, stage3_synthesize_final, calculate_aggregate_rankings
 
 app = FastAPI(title="LLM Council API")
@@ -50,6 +52,118 @@ class Conversation(BaseModel):
     messages: List[Dict[str, Any]]
 
 
+class SettingsRequest(BaseModel):
+    """Request to update settings."""
+    council_models: List[str]
+    chairman_model: str
+    api_key: Optional[str] = None
+    api_base_url: Optional[str] = None
+
+
+class SettingsResponse(BaseModel):
+    """Response with current settings."""
+    council_models: List[str]
+    chairman_model: str
+    api_key: str = ""
+    api_base_url: str = ""
+
+
+class TestConnectionRequest(BaseModel):
+    """Request to test API connection."""
+    api_key: str
+    api_base_url: str
+
+
+@app.get("/api/settings", response_model=SettingsResponse)
+async def get_settings():
+    """Get current council settings."""
+    settings = config.get_settings()
+    return settings
+
+
+@app.post("/api/settings")
+async def update_settings(request: SettingsRequest):
+    """Update council settings."""
+    if not request.council_models:
+        raise HTTPException(status_code=400, detail="At least one council model is required")
+    if not request.chairman_model:
+        raise HTTPException(status_code=400, detail="Chairman model is required")
+    
+    success = config.save_settings(
+        request.council_models, 
+        request.chairman_model,
+        request.api_key,
+        request.api_base_url
+    )
+    if not success:
+        raise HTTPException(status_code=500, detail="Failed to save settings")
+    
+    return {"success": True, "message": "Settings saved successfully"}
+
+
+@app.post("/api/settings/test-connection")
+async def test_connection(request: TestConnectionRequest):
+    """Test API connection with provided credentials."""
+    if not request.api_key:
+        return {"success": False, "message": "API Key is required"}
+    if not request.api_base_url:
+        return {"success": False, "message": "API Base URL is required"}
+    
+    # Construct the models endpoint to test connection
+    api_url = f"{request.api_base_url.rstrip('/')}/models"
+    
+    headers = {
+        "Authorization": f"Bearer {request.api_key}",
+        "Content-Type": "application/json",
+    }
+    
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.get(api_url, headers=headers)
+            
+            if response.status_code == 200:
+                return {"success": True, "message": "Connection successful!"}
+            elif response.status_code == 401:
+                return {"success": False, "message": "Invalid API Key"}
+            elif response.status_code == 403:
+                return {"success": False, "message": "API Key does not have permission"}
+            else:
+                return {"success": False, "message": f"API returned status {response.status_code}"}
+    except httpx.TimeoutException:
+        return {"success": False, "message": "Connection timeout - check the Base URL"}
+    except httpx.ConnectError:
+        return {"success": False, "message": "Cannot connect - check the Base URL"}
+    except Exception as e:
+        return {"success": False, "message": f"Connection failed: {str(e)}"}
+
+
+class TestModelRequest(BaseModel):
+    """Request to test a specific model."""
+    model: str
+
+
+@app.post("/api/settings/test-model")
+async def test_model(request: TestModelRequest):
+    """Test if a specific model is accessible."""
+    from .openrouter import query_model
+    
+    if not request.model:
+        return {"success": False, "message": "Model name is required"}
+    
+    # Send a minimal test message
+    test_messages = [{"role": "user", "content": "Hi"}]
+    
+    try:
+        result = await query_model(request.model, test_messages, timeout=15.0)
+        
+        if result is not None:
+            return {"success": True, "message": "Model is accessible"}
+        else:
+            return {"success": False, "message": "Model not accessible or API key invalid"}
+    except Exception as e:
+        return {"success": False, "message": f"Test failed: {str(e)}"}
+
+
 @app.get("/")
 async def root():
     """Health check endpoint."""
@@ -77,6 +191,29 @@ async def get_conversation(conversation_id: str):
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return conversation
+
+
+@app.delete("/api/conversations/{conversation_id}")
+async def delete_conversation(conversation_id: str):
+    """Delete a conversation."""
+    success = storage.delete_conversation(conversation_id)
+    if not success:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return {"success": True}
+
+
+class RenameConversationRequest(BaseModel):
+    """Request to rename a conversation."""
+    title: str
+
+
+@app.patch("/api/conversations/{conversation_id}")
+async def rename_conversation(conversation_id: str, request: RenameConversationRequest):
+    """Rename a conversation."""
+    success = storage.update_conversation_title(conversation_id, request.title)
+    if not success:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return {"success": True}
 
 
 @app.post("/api/conversations/{conversation_id}/message")

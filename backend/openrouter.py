@@ -2,7 +2,7 @@
 
 import httpx
 from typing import List, Dict, Any, Optional
-from .config import OPENROUTER_API_KEY, OPENROUTER_API_URL
+from .config import get_api_config
 
 
 async def query_model(
@@ -21,8 +21,19 @@ async def query_model(
     Returns:
         Response dict with 'content' and optional 'reasoning_details', or None if failed
     """
+    api_config = get_api_config()
+    api_key = api_config["api_key"]
+    api_base_url = api_config["api_base_url"]
+    
+    if not api_key:
+        print("Error: API key not configured. Please set it in Settings.")
+        return None
+    
+    # Construct the chat completions endpoint
+    api_url = f"{api_base_url.rstrip('/')}/chat/completions"
+    
     headers = {
-        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+        "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
 
@@ -34,7 +45,7 @@ async def query_model(
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             response = await client.post(
-                OPENROUTER_API_URL,
+                api_url,
                 headers=headers,
                 json=payload
             )

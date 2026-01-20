@@ -156,17 +156,40 @@ def add_assistant_message(
     save_conversation(conversation)
 
 
-def update_conversation_title(conversation_id: str, title: str):
+def update_conversation_title(conversation_id: str, title: str) -> bool:
     """
     Update the title of a conversation.
 
     Args:
         conversation_id: Conversation identifier
         title: New title for the conversation
+    
+    Returns:
+        True if successful, False if conversation not found
     """
     conversation = get_conversation(conversation_id)
     if conversation is None:
-        raise ValueError(f"Conversation {conversation_id} not found")
+        return False
 
     conversation["title"] = title
     save_conversation(conversation)
+    return True
+
+
+def delete_conversation(conversation_id: str) -> bool:
+    """
+    Delete a conversation.
+
+    Args:
+        conversation_id: Conversation identifier
+    
+    Returns:
+        True if successful, False if conversation not found
+    """
+    path = get_conversation_path(conversation_id)
+    
+    if not os.path.exists(path):
+        return False
+    
+    os.remove(path)
+    return True
